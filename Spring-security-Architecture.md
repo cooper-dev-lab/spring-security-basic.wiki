@@ -1,0 +1,146 @@
+# Spring-security-Architecture
+
+> References : Spring security docs
+https://docs.spring.io/spring-security/reference/6.0.0-RC1/servlet/architecture.html
+
+## 1. Filter
+
+```java
+package javax.servlet;
+
+import java.io.IOException;
+
+public interface Filter {
+    
+    public default void init(FilterConfig filterConfig) throws ServletException {}
+    
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain) throws IOException, ServletException;
+
+    public default void destroy() {}
+
+}
+```
+
+1. Spring Security 의 인증, 인가에 관한 로직을 Servlet Filter 를 기반으로 동작하고 있다.
+2. `javax.servlet.Filter` 는 **(1) HttpServletRequest, HttpResponse 수정**, **(2) 하위 필터 호출 여부 또는 서블릿 호출 여부를 결정**과 같은 작업을 할 수 있다.
+3. `javax.servlet.Filter` 는 필터 순서가 중요하므로 순서에 대해 신경을 써야 한다.
+4. `javax.servlet.Filter` 는 빈 관리 대상이 아니다.
+
+<br>
+
+## 2. DelegatingFilterProxy
+
+<img width="1217" alt="image" src="https://user-images.githubusercontent.com/48561660/197494386-0772b816-40b8-43f3-bb45-dd9e3b9b1dc2.png">
+
+1. ApplicationContext 와 ServletContext 가교 역할을 하는 `javax.servlet.Filter` 구현체이다. javax.servlet.Filter 는 Spring Bean 을 인식할 수 없기 떄문에 DelegatingFilterProxy 를 선언하고 실제 비즈니스 로직은 빈 필터(BeanFilter) 에 역할을 위임한다.
+2. `DelegatingFilterProxy` 을 사용하면 FilterBean의 호출 시점할 때까지 지연할 수 있는 장점이 있다. 이는 컨테이너가 시작되기 전에 필터 인스턴스를 등록해야 하기 때문에 중요합니다 Spring은 일반적으로 `ContextLoaderListener` 를 사용하여 Filter 인스턴스를 등록해야 할 때까지 수행되지 않는 Spring Bean을 로드한다.(아직은 잘 모르겠음.)
+
+<br>
+
+## 3. FilterChainProxy
+```java
+package org.springframework.security.web;
+
+...
+
+public class FilterChainProxy extends GenericFilterBean {
+    
+    private List<SecurityFilterChain> filterChains;
+
+	@Override
+	public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+			throws IOException, ServletException {
+		boolean clearContext = request.getAttribute(FILTER_APPLIED) == null;
+		if (!clearContext) {
+			doFilterInternal(request, response, chain);
+			return;
+		}
+		try {
+			request.setAttribute(FILTER_APPLIED, Boolean.TRUE);
+			doFilterInternal(request, response, chain);
+		}
+		catch (Exception ex) {
+			Throwable[] causeChain = this.throwableAnalyzer.determineCauseChain(ex);
+			Throwable requestRejectedException = this.throwableAnalyzer
+					.getFirstThrowableOfType(RequestRejectedException.class, causeChain);
+			if (!(requestRejectedException instanceof RequestRejectedException)) {
+				throw ex;
+			}
+			this.requestRejectedHandler.handle((HttpServletRequest) request, (HttpServletResponse) response,
+					(RequestRejectedException) requestRejectedException);
+		}
+		finally {
+			SecurityContextHolder.clearContext();
+			request.removeAttribute(FILTER_APPLIED);
+		}
+	}
+
+    ...
+    
+	private void doFilterInternal(ServletRequest request, ServletResponse response, FilterChain chain)
+		throws IOException, ServletException {
+	FirewalledRequest firewallRequest = this.firewall.getFirewalledRequest((HttpServletRequest) request);
+	HttpServletResponse firewallResponse = this.firewall.getFirewalledResponse((HttpServletResponse) response);
+	List<Filter> filters = getFilters(firewallRequest);
+	if (filters == null || filters.size() == 0) {
+		if (logger.isTraceEnabled()) {
+			logger.trace(LogMessage.of(() -> "No security for " + requestLine(firewallRequest)));
+		}
+		firewallRequest.reset();
+		chain.doFilter(firewallRequest, firewallResponse);
+		return;
+	}
+	if (logger.isDebugEnabled()) {
+		logger.debug(LogMessage.of(() -> "Securing " + requestLine(firewallRequest)));
+	}
+	VirtualFilterChain virtualFilterChain = new VirtualFilterChain(firewallRequest, chain, filters);
+	virtualFilterChain.doFilter(firewallRequest, firewallResponse);
+}
+
+}
+```
+
+1. SecurityFilterChain 리스트에게 역할을 위임하는 프록시이며, Spring Bean 이다.
+2. DelegatingFilterProxy 에 래핑되어 있다.
+
+<br>
+
+## 4. SecurityFilterChain
+
+<img width="707" alt="image" src="https://user-images.githubusercontent.com/48561660/197505108-020c3574-5e99-4642-be5d-f63039791923.png">
+
+- 요청에 따라서 SecurityFilterChain 의 실행 여부를 결정하고 설정된 SecurityFilter 에게 로직 위임을 당당하는 interface
+- 가장 기본적인 `SecurityFilterChain` 에는 `DefaultSecurityFileterChain` 이 존재한다.
+
+
+### (1) DefaultSecurityFilterChain
+
+```java
+package org.springframework.security.web;
+
+...
+
+public final class DefaultSecurityFilterChain implements SecurityFilterChain {
+
+	private final RequestMatcher requestMatcher;
+
+	private final List<Filter> filters;
+
+	@Override
+	public List<Filter> getFilters() {
+		return this.filters;
+	}
+
+	@Override
+	public boolean matches(HttpServletRequest request) {
+		return this.requestMatcher.matches(request);
+	}
+
+}
+```
+
+1. SecurityFilterChain 기본 구현체
+2. 필드를 확인해보면 해당 SecurityFilterChain 을 수행 여부를 확인하기 위해  `RequestMatcher` 가 필드로 할당되어 있다.
+3. DefaultFilterChain 의 SecurityFilter 들
+
+<img width="401" alt="image" src="https://user-images.githubusercontent.com/48561660/197401386-3f87db07-b54d-4d4e-9a60-10e91135a8ee.png">
