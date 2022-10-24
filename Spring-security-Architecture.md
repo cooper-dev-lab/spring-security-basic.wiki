@@ -3,6 +3,21 @@
 > References : Spring security docs
 https://docs.spring.io/spring-security/reference/6.0.0-RC1/servlet/architecture.html
 
+## 0. Spring Security Architecture
+
+<img width="500" alt="image" src="https://user-images.githubusercontent.com/48561660/195978180-30fd6734-131d-495f-b6d9-6270bb121e19.png">
+
+1. 스프링 시큐리티는 서블릿 필터 기반하여 동작한다. 
+
+
+- **DelegatingFilterProxy** : Filter 인터페이스를 구현하는 Spring 관리 빈에 위임하는 표준 서블릿 필터용 프록시.
+- **FilterChainProxy** : SecurityFilterChain 을 통해 많은 `Filter` 인스턴스들이 역할을 위임하는 필터.
+- **SecurityFilterChain** : 요청에 따라 `Security Filter` 를 호출을 결정하는데 사용된다.   
+- **SecurityFilter** : `SecurityFilterChain` 에 소속된 필터이다. `SecuityFilter` 는 빈으로 등록된다. (DelegatingFilterProxy 아님) 
+  - SecurityFilterChain 으로 등록하면 빈으로 관리되기 때문에 디버깅하기 쉽다.
+
+<br>
+
 ## 1. Filter
 
 ```java
@@ -112,6 +127,45 @@ public class FilterChainProxy extends GenericFilterBean {
 - 해당 요청에 적용되는지 여부를 결정하기 위해 HttpServletRequest 와 일치시킬 수 있는 필터 체인을 정의한다.
 - 가장 기본적인 `SecurityFilterChain` 에는 `DefaultSecurityFileterChain` 이 존재한다.
 
+  - SecurityFilterChain 으로 등록하면 빈으로 관리되기 때문에 디버깅하기 쉽다.
+  <details>
+  <summary>Security Filter 순서</summary>
+
+  - ForceEagerSessionCreationFilter
+  - ChannelProcessingFilter
+  - WebAsyncManagerIntegrationFilter
+  - SecurityContextPersistenceFilter
+  - HeaderWriterFilter
+  - CorsFilter
+  - CsrfFilter
+  - LogoutFilter
+  - OAuth2AuthorizationRequestRedirectFilter
+  - Saml2WebSsoAuthenticationRequestFilter
+  - X509AuthenticationFilter
+  - AbstractPreAuthenticatedProcessingFilter
+  - CasAuthenticationFilter
+  - OAuth2LoginAuthenticationFilter
+  - Saml2WebSsoAuthenticationFilter
+  - `UsernamePasswordAuthenticationFilter`
+  - OpenIDAuthenticationFilter
+  - DefaultLoginPageGeneratingFilter
+  - DefaultLogoutPageGeneratingFilter
+  - ConcurrentSessionFilter
+  - DigestAuthenticationFilter
+  - BearerTokenAuthenticationFilter
+  - `BasicAuthenticationFilter`
+  - RequestCacheAwareFilter
+  - SecurityContextHolderAwareRequestFilter
+  - JaasApiIntegrationFilter
+  - RememberMeAuthenticationFilter
+  - AnonymousAuthenticationFilter
+  - OAuth2AuthorizationCodeGrantFilter
+  - SessionManagementFilter
+  - `ExceptionTranslationFilter`
+  - `FilterSecurityInterceptor`
+  - SwitchUserFilter
+</details>
+
 
 ### (1) DefaultSecurityFilterChain
 
@@ -145,3 +199,19 @@ public final class DefaultSecurityFilterChain implements SecurityFilterChain {
 4. DefaultFilterChain 의 SecurityFilter 들
 
 <img width="401" alt="image" src="https://user-images.githubusercontent.com/48561660/197401386-3f87db07-b54d-4d4e-9a60-10e91135a8ee.png">
+
+<br>
+
+## 5. Handling Security Exceptions
+
+![image](https://user-images.githubusercontent.com/48561660/195985175-3b75daba-9d3e-41a9-acb5-f7ff456c60bb.png)
+
+1. SecurityFilterChain 에 ExceptionTranslationFilter 은 다른 application logic 을 호출하기 위해 
+   FilterChain.doFilter(request, response) 을 실행한다.
+2. 사용자가 인증되지 않았거나 AuthenticationException 을 반환하는 경우,
+   1. SecurityContextHolder 가 지워진다.
+   2. HttpServletRequest 는 RequestCache 에 저장된다. 사용자가 성공적으로 인증되면 RequestCache 를 사용하여 원래 요청을 재생한다.
+   3. `AuthenticationEntryPoint` 를 사용하여 클라이언트에서 자격 증명을 요청한다. 예를 들어 로그인 페이지로 리디렉션하거나 WWW-Authenticate 헤더를 보낼 수 있다.
+3. 그렇지 않으면 `AccessDeniedException` 이면 액세스가 거부됩니다. `AccessDeniedHandler` 는 액세스 거부를 처리하기 위해 호출한다.
+
+- (application 이 AccessDeniedException 또는 AuthenticationException 을 던지지 않으면 ExceptionTranslationFilter 는 아무 작업도 수행하지 않는다!!)
